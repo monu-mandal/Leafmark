@@ -1,0 +1,85 @@
+name: leafmark
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-leafmark}
+      POSTGRES_USER: ${POSTGRES_USER:-leafmark}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run the setup script first}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server","/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-leafmark}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Run the setup script first}
+    volumes: [minio_data:/data]
+  qdrant:
+    image: qdrant/qdrant:v1.14.1
+    restart: unless-stopped
+    volumes: [qdrant_data:/qdrant/storage]
+  api:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      qdrant: {condition: service_started}
+      minio: {condition: service_started}
+    environment:
+      APP_MODE: services
+      EMBEDDING_MODE: minilm
+      DATA_DIR: /data
+      MODEL_CACHE: /models
+      DATABASE_URL: postgresql://${POSTGRES_USER:-leafmark}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-leafmark}
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-leafmark}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      QDRANT_URL: http://qdrant:6333
+      FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:?Run the setup script first}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+    volumes: [model_cache:/models]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 60
+      start_period: 30s
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  qdrant_data:
+  model_cache:
